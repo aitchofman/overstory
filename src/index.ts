@@ -37,6 +37,7 @@ import { createReplayCommand } from "./commands/replay.ts";
 import { createRunCommand } from "./commands/run.ts";
 import { slingCommand } from "./commands/sling.ts";
 import { specWriteCommand } from "./commands/spec.ts";
+import { loadPlugins } from "./plugins/loader.ts";
 import { createStatusCommand } from "./commands/status.ts";
 import { stopCommand } from "./commands/stop.ts";
 import { createSupervisorCommand } from "./commands/supervisor.ts";
@@ -432,6 +433,16 @@ program.on("command:*", (operands) => {
 });
 
 async function main(): Promise<void> {
+	// Load plugins from .overstory/plugins/ and ~/.overstory/plugins/
+	// Plugins can extend existing command groups (e.g. `ov spec generate`)
+	try {
+		const { resolveProjectRoot } = await import("./config.ts");
+		const projectRoot = await resolveProjectRoot(process.cwd());
+		await loadPlugins(program, projectRoot);
+	} catch {
+		// Not in a project — skip plugin loading (e.g. `ov init`, `ov --help`)
+	}
+
 	await program.parseAsync(process.argv);
 }
 
