@@ -728,8 +728,8 @@ export async function slingCommand(taskId: string, opts: SlingOptions): Promise<
 
 		// 6. Validate task exists and is in a workable state (if tracker enabled)
 		const tracker = createTrackerClient(resolvedBackend, config.project.root);
+		let issue: TrackerIssue | undefined;
 		if (config.taskTracker.enabled && !skipTaskCheck) {
-			let issue: TrackerIssue;
 			try {
 				issue = await tracker.show(taskId);
 			} catch (err) {
@@ -745,6 +745,22 @@ export async function slingCommand(taskId: string, opts: SlingOptions): Promise<
 					`Task "${taskId}" is not workable (status: ${issue.status}). Only open or in_progress issues can be assigned.`,
 					{ field: "taskId", value: taskId },
 				);
+			}
+		}
+
+		// Auto-transition to in_progress (if still open)
+		if (tracker && issue?.status === "open") {
+			try {
+				const cliName = trackerCliName(resolvedBackend);
+				const updateProc = Bun.spawnSync(
+					[cliName, "update", taskId, "--status=in_progress"],
+					{ cwd: config.project.root, stdout: "pipe", stderr: "pipe" },
+				);
+				if (updateProc.exitCode === 0 && opts.json !== true) {
+					console.error(`  → ${taskId} status: in_progress`);
+				}
+			} catch {
+				// Non-critical — continue without status update
 			}
 		}
 
