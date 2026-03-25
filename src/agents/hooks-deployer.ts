@@ -13,17 +13,23 @@ import {
 
 /**
  * Capabilities that must never modify project files.
- * Includes read-only roles (scout, reviewer) and coordination roles (lead).
- * Only "builder" and "merger" are allowed to modify files.
+ * Includes read-only roles (scout, reviewer) and coordination roles.
+ * Only "builder" and "merger" are allowed to modify files freely.
+ * "lead" gets spec-only write access (see SPEC_WRITE_CAPABILITIES).
  */
 const NON_IMPLEMENTATION_CAPABILITIES = new Set([
 	"scout",
 	"reviewer",
-	"lead",
 	"coordinator",
 	"supervisor",
 	"monitor",
 ]);
+
+/**
+ * Capabilities that may write ONLY to `.overstory/specs/` within their worktree.
+ * Leads need to create spec files for builders but must not modify source code.
+ */
+const SPEC_WRITE_CAPABILITIES = new Set(["lead"]);
 
 /**
  * Capabilities that coordinate work and need git add/commit for syncing
@@ -145,6 +151,52 @@ export function getPathBoundaryGuards(): HookEntry[] {
 		{
 			matcher: "NotebookEdit",
 			hooks: [{ type: "command", command: buildPathBoundaryGuardScript("notebook_path") }],
+		},
+	];
+}
+
+/**
+ * Build a PreToolUse guard script that allows Write/Edit only to
+ * `.overstory/specs/` within the agent's worktree.
+ *
+ * Used for lead agents who need to create spec files for builders
+ * but must not modify source code.
+ *
+ * @param filePathField - The JSON field name containing the file path
+ */
+export function buildSpecOnlyGuardScript(filePathField: string): string {
+	const script = [
+		ENV_GUARD,
+		'[ -z "$OVERSTORY_WORKTREE_PATH" ] && exit 0;',
+		"read -r INPUT;",
+		`FILE_PATH=$(echo "$INPUT" | sed -n 's/.*"${filePathField}": *"\\([^"]*\\)".*/\\1/p');`,
+		'[ -z "$FILE_PATH" ] && exit 0;',
+		'case "$FILE_PATH" in /*) ;; *) FILE_PATH="$(pwd)/$FILE_PATH" ;; esac;',
+		// Allow writes to .overstory/specs/ within worktree
+		'case "$FILE_PATH" in "$OVERSTORY_WORKTREE_PATH"/.overstory/specs/*) exit 0 ;; esac;',
+		// Block everything else
+		'echo \'{"decision":"block","reason":"Lead agents may only write to .overstory/specs/ — delegate implementation to a builder via ov sling"}\';',
+	].join(" ");
+	return script;
+}
+
+/**
+ * Generate PreToolUse guards that restrict Write/Edit to spec files only.
+ * Applied to lead agents.
+ */
+export function getSpecOnlyGuards(): HookEntry[] {
+	return [
+		{
+			matcher: "Write",
+			hooks: [{ type: "command", command: buildSpecOnlyGuardScript("file_path") }],
+		},
+		{
+			matcher: "Edit",
+			hooks: [{ type: "command", command: buildSpecOnlyGuardScript("file_path") }],
+		},
+		{
+			matcher: "NotebookEdit",
+			hooks: [{ type: "command", command: buildSpecOnlyGuardScript("notebook_path") }],
 		},
 	];
 }
@@ -478,7 +530,22 @@ export function getCapabilityGuards(capability: string, qualityGates?: QualityGa
 	);
 	guards.push(...interactiveGuards);
 
-	if (NON_IMPLEMENTATION_CAPABILITIES.has(capability)) {
+	if (SPEC_WRITE_CAPABILITIES.has(capability)) {
+		// Leads: allow Write/Edit only to .overstory/specs/ within worktree
+		guards.push(...getSpecOnlyGuards());
+
+		// Leads still get Bash file-modification blocks (no sed -i, echo >, etc.)
+		const bashFileGuard: HookEntry = {
+			matcher: "Bash",
+			hooks: [
+				{
+					type: "command",
+					command: buildBashFileGuardScript(capability, gatePrefixes),
+				},
+			],
+		};
+		guards.push(bashFileGuard);
+	} else if (NON_IMPLEMENTATION_CAPABILITIES.has(capability)) {
 		const toolGuards = WRITE_TOOLS.map((tool) =>
 			blockGuard(tool, `${capability} agents cannot modify files — ${tool} is not allowed`),
 		);
@@ -600,6 +667,24 @@ export async function deployHooks(
 	if (allGuards.length > 0) {
 		const preToolUse = config.hooks.PreToolUse ?? [];
 		config.hooks.PreToolUse = [...allGuards, ...preToolUse];
+	}
+
+	// Builder/merger: auto-send worker_done mail on Stop (session end).
+	// Guarantees the parent lead is notified even if the builder crashes
+	// or forgets to send worker_done manually. Uses OVERSTORY_PARENT_AGENT
+	// env var set by sling during spawn.
+	if (IMPLEMENTATION_CAPABILITIES.has(capability)) {
+		const stopHooks = config.hooks.Stop ?? [];
+		stopHooks.push({
+			matcher: "",
+			hooks: [
+				{
+					type: "command",
+					command: `${PATH_PREFIX} ${ENV_GUARD} [ -z "$OVERSTORY_PARENT_AGENT" ] && exit 0; ov mail send --to "$OVERSTORY_PARENT_AGENT" --subject "session_ended: $OVERSTORY_AGENT_NAME" --body "Agent $OVERSTORY_AGENT_NAME session ended. Task: $OVERSTORY_TASK_ID" --type worker_done --agent "$OVERSTORY_AGENT_NAME" 2>/dev/null || true`,
+				},
+			],
+		});
+		config.hooks.Stop = stopHooks;
 	}
 
 	const claudeDir = join(worktreePath, ".claude");

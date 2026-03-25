@@ -6,6 +6,7 @@
  * Logs are never auto-deleted.
  */
 
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Command } from "commander";
 import { loadConfig } from "../config.ts";
@@ -181,6 +182,23 @@ async function handleClean(
 			// whose branches are typically unmerged.
 			try {
 				await removeWorktree(root, wt.path, { force: true, forceBranch: true });
+
+				// Clean up per-agent cargo target dir (~/.cache/cargo-target/{agent-name})
+				// created by sling to avoid cargo lock contention between parallel builders.
+				if (session?.agentName) {
+					const cargoTargetDir = join(
+						process.env.HOME ?? "/tmp",
+						".cache",
+						"cargo-target",
+						session.agentName,
+					);
+					try {
+						await rm(cargoTargetDir, { recursive: true, force: true });
+					} catch {
+						// Best effort — dir may not exist (non-Rust agent)
+					}
+				}
+
 				cleaned.push(wt.branch);
 
 				if (!json) {

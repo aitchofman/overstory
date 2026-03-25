@@ -1,3 +1,4 @@
+import { symlink, stat } from "node:fs/promises";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { WorktreeError } from "../errors.ts";
@@ -59,6 +60,20 @@ export async function createWorktree(options: {
 		worktreePath,
 		branchName,
 	});
+
+	// Symlink node_modules from the main repo into the worktree so TS
+	// projects (exchange, frontend) can resolve dependencies without install.
+	for (const subdir of ["exchange", "frontend"]) {
+		const source = join(repoRoot, subdir, "node_modules");
+		const target = join(worktreePath, subdir, "node_modules");
+		try {
+			await stat(source);
+			await stat(join(worktreePath, subdir)); // subdir must exist in worktree
+			await symlink(source, target, "dir");
+		} catch {
+			// Source or subdir doesn't exist — skip silently
+		}
+	}
 
 	return { path: worktreePath, branch: branchName };
 }

@@ -853,6 +853,24 @@ export async function slingCommand(taskId: string, opts: SlingOptions): Promise<
 
 			await writeOverlay(worktreePath, overlayConfig, config.project.root, runtime.instructionPath);
 
+			// 8b. Pre-create .overstory/specs/ for leads so they can write specs
+			// without needing mkdir (which is blocked by Bash file guards).
+			if (capability === "lead") {
+				await mkdir(join(worktreePath, ".overstory", "specs"), { recursive: true });
+			}
+
+			// 8c. Create per-agent cargo target dir to avoid lock contention.
+			// Without this, parallel Rust agents block on "Blocking waiting for
+			// file lock on package cache" for minutes. Each agent gets its own
+			// target dir under ~/.cache/cargo-target/{agent-name}.
+			const agentCargoTargetDir = join(
+				process.env.HOME ?? "/tmp",
+				".cache",
+				"cargo-target",
+				name,
+			);
+			await mkdir(agentCargoTargetDir, { recursive: true });
+
 			// 9. Resolve runtime + model (needed for deployConfig, spawn, and beacon)
 			const resolvedModel = resolveModel(config, manifest, capability, agentDef.model);
 
@@ -935,6 +953,8 @@ export async function slingCommand(taskId: string, opts: SlingOptions): Promise<
 					OVERSTORY_AGENT_NAME: name,
 					OVERSTORY_WORKTREE_PATH: worktreePath,
 					OVERSTORY_TASK_ID: taskId,
+					CARGO_TARGET_DIR: agentCargoTargetDir,
+					...(parentAgent ? { OVERSTORY_PARENT_AGENT: parentAgent } : {}),
 				};
 				const argv = runtime.buildDirectSpawn({
 					cwd: worktreePath,
@@ -1026,6 +1046,8 @@ export async function slingCommand(taskId: string, opts: SlingOptions): Promise<
 						OVERSTORY_AGENT_NAME: name,
 						OVERSTORY_WORKTREE_PATH: worktreePath,
 						OVERSTORY_TASK_ID: taskId,
+						CARGO_TARGET_DIR: agentCargoTargetDir,
+						...(parentAgent ? { OVERSTORY_PARENT_AGENT: parentAgent } : {}),
 					},
 				});
 				const pid = await createSession(tmuxSessionName, worktreePath, spawnCmd, {
@@ -1033,6 +1055,8 @@ export async function slingCommand(taskId: string, opts: SlingOptions): Promise<
 					OVERSTORY_AGENT_NAME: name,
 					OVERSTORY_WORKTREE_PATH: worktreePath,
 					OVERSTORY_TASK_ID: taskId,
+					CARGO_TARGET_DIR: agentCargoTargetDir,
+					...(parentAgent ? { OVERSTORY_PARENT_AGENT: parentAgent } : {}),
 				});
 
 				// 13. Record session BEFORE sending the beacon so that hook-triggered
@@ -1145,6 +1169,13 @@ export async function slingCommand(taskId: string, opts: SlingOptions): Promise<
 							const readyState = runtime.detectReady(paneContent);
 							if (readyState.phase !== "ready") {
 								break; // Agent is processing — beacon was received
+							}
+							// If the beacon text is already visible in the pane,
+							// it was submitted and Claude is loading hooks/system
+							// prompt before showing a processing indicator. Do not
+							// resend — it would duplicate the startup message.
+							if (paneContent.includes("[OVERSTORY]")) {
+								break;
 							}
 						}
 						// Still at welcome/idle screen — resend beacon

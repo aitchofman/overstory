@@ -246,6 +246,7 @@ interface CheckOpts {
 	inject?: boolean;
 	json?: boolean;
 	debounce?: string;
+	wait?: string | true;
 }
 
 interface ListOpts {
@@ -530,6 +531,7 @@ async function handleCheck(opts: CheckOpts, cwd: string): Promise<void> {
 	const inject = opts.inject ?? false;
 	const json = opts.json ?? false;
 	const debounceFlag = opts.debounce;
+	const waitFlag = opts.wait;
 
 	// Parse debounce interval if provided
 	let debounceMs: number | undefined;
@@ -542,6 +544,38 @@ async function handleCheck(opts: CheckOpts, cwd: string): Promise<void> {
 			);
 		}
 		debounceMs = parsed;
+	}
+
+	// Parse wait timeout if provided (default 300s)
+	// Commander passes `true` for bare --wait, a string for --wait 60
+	let waitTimeoutMs: number | undefined;
+	if (waitFlag !== undefined) {
+		const parsed = waitFlag === true || waitFlag === "" ? 300_000 : Number.parseInt(waitFlag, 10) * 1000;
+		if (Number.isNaN(parsed) || parsed < 0) {
+			throw new ValidationError(
+				`--wait must be a non-negative integer (seconds), got: ${waitFlag}`,
+				{ field: "wait", value: waitFlag },
+			);
+		}
+		waitTimeoutMs = parsed;
+	}
+
+	// If --wait: block until unread mail arrives or timeout
+	if (waitTimeoutMs !== undefined) {
+		const deadline = Date.now() + waitTimeoutMs;
+		const pollInterval = 5_000; // 5s stat poll — zero tokens burned
+		while (Date.now() < deadline) {
+			const client = openClient(cwd);
+			try {
+				const messages = client.check(agent);
+				if (messages.length > 0) {
+					break; // Mail arrived — fall through to normal display logic
+				}
+			} finally {
+				client.close();
+			}
+			await Bun.sleep(pollInterval);
+		}
 	}
 
 	// Check debounce if enabled
@@ -737,6 +771,7 @@ export async function mailCommand(args: string[]): Promise<void> {
 		.option("--inject", "Inject format for hook context")
 		.option("--json", "Output as JSON")
 		.option("--debounce <ms>", "Debounce interval in milliseconds")
+		.option("--wait [seconds]", "Block until mail arrives (default: 300s)")
 		.exitOverride()
 		.action(async (opts: CheckOpts) => {
 			await handleCheck(opts, root);

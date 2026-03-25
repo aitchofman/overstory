@@ -1025,12 +1025,13 @@ describe("getCapabilityGuards", () => {
 		expect(writeGuard?.hooks[0]?.command).toContain("cannot modify files");
 	});
 
-	test("lead tool block guards include lead in reason", () => {
+	test("lead gets spec-only guards instead of blanket block", () => {
 		const guards = getCapabilityGuards("lead");
 		const editGuard = guards.find((g) => g.matcher === "Edit");
 		expect(editGuard).toBeDefined();
-		expect(editGuard?.hooks[0]?.command).toContain("lead");
-		expect(editGuard?.hooks[0]?.command).toContain("cannot modify files");
+		// Leads get spec-path guard, not blanket block
+		expect(editGuard?.hooks[0]?.command).toContain(".overstory/specs/");
+		expect(editGuard?.hooks[0]?.command).toContain("delegate implementation to a builder");
 	});
 
 	test("bash file guard for scout includes capability in block message", () => {
