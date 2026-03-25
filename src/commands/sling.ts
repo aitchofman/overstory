@@ -863,13 +863,37 @@ export async function slingCommand(taskId: string, opts: SlingOptions): Promise<
 			// Without this, parallel Rust agents block on "Blocking waiting for
 			// file lock on package cache" for minutes. Each agent gets its own
 			// target dir under ~/.cache/cargo-target/{agent-name}.
-			const agentCargoTargetDir = join(
-				process.env.HOME ?? "/tmp",
-				".cache",
-				"cargo-target",
-				name,
-			);
-			await mkdir(agentCargoTargetDir, { recursive: true });
+			//
+			// If a warm cache exists at ~/.cache/cargo-target/vereinsnetz (from
+			// `ovwarm`), clone it via `cp -Rc` (macOS COW clonefile — instant,
+			// zero disk until modified). This skips the 20-minute cold compile.
+			const home = process.env.HOME ?? "/tmp";
+			const cacheBase = join(home, ".cache", "cargo-target");
+			const agentCargoTargetDir = join(cacheBase, name);
+			const warmCache = join(cacheBase, "vereinsnetz");
+
+			try {
+				const warmExists = await Bun.file(join(warmCache, "CACHEDIR.TAG")).exists();
+				const agentExists = await Bun.file(join(agentCargoTargetDir, "CACHEDIR.TAG")).exists();
+
+				if (warmExists && !agentExists) {
+					// COW clone: instant on APFS, falls back to regular copy on other FS
+					const cp = Bun.spawn(["cp", "-Rc", warmCache, agentCargoTargetDir], {
+						stdout: "pipe",
+						stderr: "pipe",
+					});
+					const exitCode = await cp.exited;
+					if (exitCode !== 0) {
+						// Fallback: just create empty dir
+						await mkdir(agentCargoTargetDir, { recursive: true });
+					}
+				} else {
+					await mkdir(agentCargoTargetDir, { recursive: true });
+				}
+			} catch {
+				// Best effort — create empty dir on any failure
+				await mkdir(agentCargoTargetDir, { recursive: true });
+			}
 
 			// 9. Resolve runtime + model (needed for deployConfig, spawn, and beacon)
 			const resolvedModel = resolveModel(config, manifest, capability, agentDef.model);
