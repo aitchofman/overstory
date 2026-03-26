@@ -133,6 +133,16 @@ export async function createSession(
 		});
 	}
 
+	// Set environment variables at the tmux session level so ALL shells
+	// spawned inside (including Claude Code's Bash tool) inherit them.
+	// The exports in the startup script only apply to the initial bash process;
+	// subsequent shells inherit from tmux's session environment instead.
+	if (env) {
+		for (const [key, value] of Object.entries(env)) {
+			await runCommand(["tmux", "set-environment", "-t", name, key, value], cwd);
+		}
+	}
+
 	// Retrieve the actual PID of the process running inside the tmux pane.
 	// Retry up to maxRetries times with backoff for WSL2 race conditions where
 	// the session exists but the pane hasn't been registered yet (#73).
